@@ -19,7 +19,7 @@ O projeto ainda está em evolução e desenvolvimento.
 
 - Arduino Uno
 - Ponte H TB6612FNG ou L298N
-- 2 motores DC com rodas
+- 2 motores de engrenagem (motor DC amarelo com caixa de redução) com rodas
 - Sensor ultrassônico HC-SR04
 - Sensor de gás (módulo MQ)
 - 3 LEDs (verde, vermelho e azul) com resistores de 220 Ω
@@ -71,4 +71,4 @@ O Monitor Serial (9600) mostra cada etapa da rota, os avisos e o valor do sensor
 
 ## Simulação
 
-O circuito completo também está montado no Tinkercad, com fios coloridos por função: vermelho 5V, preto GND, laranja bateria, amarelo comandos dos motores, verde motores, azul sensor ultrassônico, roxo LEDs e buzzer, turquesa sensor de gás. No Tinkercad a ponte H é o chip L293D, ligado nos mesmos pinos do Arduino.
+O circuito completo também está montado no Tinkercad, com fios coloridos por função: vermelho 5V, preto GND, laranja bateria, amarelo comandos dos motores, verde motores, azul sensor ultrassônico, roxo LEDs e buzzer, turquesa sensor de gás. No Tinkercad a ponte H é o chip L293D, ligado nos mesmos pinos do Arduino, e os motores são o "Motor de engrenagem de uso não profissional", que gira a cerca de 230 RPM na simulação.
