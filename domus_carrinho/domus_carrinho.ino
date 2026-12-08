@@ -9,23 +9,44 @@
 // para a esquerda e para a direita com o servo e vira para o lado mais
 // livre. Em paralelo, vigia o gas.
 //
-// Interruptor liga/desliga:
+// Interruptor liga/desliga (chave no A1) - so desliga os motores:
 //   ligado     : o carrinho faz a ronda
-//   desligado  : o carrinho para, o servo volta ao centro e os LEDs apagam,
-//                mas o alarme de gas continua vigiando
+//   desligado  : os motores param e o servo volta ao centro. O sistema de
+//                gas continua funcionando inteiro: sensor, buzzer e LEDs do
+//                gas (verde piscando devagar = vigiando o gas, vermelho
+//                piscando = falha no sensor de gas)
+//   Ao ligar a energia, o teste dos avisos roda sempre, com o interruptor
+//   ligado ou desligado.
 //
 // Avisos para o usuario:
 //   LED verde            : tudo funcionando
+//   LED verde piscando devagar: interruptor desligado; so o gas e vigiado
 //   LED vermelho aceso   : falha no sensor ultrassonico (sem eco); o carrinho para
 //   LED vermelho piscando: falha no sensor de gas (leitura fora da faixa)
 //   LED azul             : encurralado (obstaculo na frente e dos dois lados)
-//   Buzzer intermitente  : gas detectado
+//   Buzzer intermitente  : gas detectado (tambem com o interruptor desligado)
 //   Monitor Serial 9600  : mostra cada mudanca de estado e o valor do gas
 //
 // Toda a temporizacao usa millis(): nenhum delay() na logica principal.
 // O loop() so chama tarefas curtas que voltam logo:
 //   lerInterruptor() -> lerUltrassonico() -> lerGas() -> maquinaDeEstados()
 //   -> atualizarServo() -> atualizarBuzzer() -> atualizarLeds()
+//
+// Chassi de 3 rodas:
+//   - 2 rodas traseiras, cada uma com o seu motor (tracao diferencial)
+//   - 1 roda boba (rodizio que gira livre) na frente, embaixo do sensor
+//   A "frente" do carrinho e o lado da roda boba.
+//
+//   Para girar, uma roda traseira vai para a frente e a outra para tras.
+//   O carrinho gira em torno do meio do eixo traseiro, entao a traseira
+//   fica quase parada e a frente (sensor e roda boba) faz um arco. Por isso:
+//   - depois de virar 90 graus o sensor fica DIST_EIXO_SENSOR cm mais perto
+//     do lado para onde virou; um lado so conta como livre se tiver essa
+//     folga a mais (DIST_LADO_LIVRE)
+//   - sem arrastar 4 pneus de lado, o giro e mais rapido que num carrinho
+//     de 4 rodas: os tempos de giro sao menores
+//   - a roda boba precisa de um instante parada para se alinhar quando o
+//     movimento muda (giro -> frente): ha uma PAUSA depois de cada giro
 //
 // No carrinho real a ponte H e TB6612FNG ou L298N. No Tinkercad e o L293D.
 // =====================================================================
@@ -38,11 +59,13 @@
 // ==========================================
 
 // Rota e movimentos (ms)
+// Os tempos de giro sao um ponto de partida para 2 rodas + roda boba:
+// calibre no seu piso ate o carrinho virar 180 e 90 graus.
 const unsigned long TEMPO_FRENTE         = 3000;  // trecho andando para a frente
-const unsigned long TEMPO_GIRO_180       = 1200;  // meia-volta
-const unsigned long TEMPO_GIRO_90        = 600;   // virada para o lado escolhido
+const unsigned long TEMPO_GIRO_180       = 800;   // meia-volta em torno do eixo traseiro
+const unsigned long TEMPO_GIRO_90        = 400;   // virada para o lado escolhido
 const unsigned long TEMPO_RE             = 400;   // re antes de olhar os lados
-const unsigned long TEMPO_PAUSA          = 500;   // parado entre movimentos
+const unsigned long TEMPO_PAUSA          = 500;   // parado entre movimentos (a roda boba se alinha)
 const unsigned long TEMPO_OLHAR          = 600;   // servo virar e o sensor medir de novo
 const unsigned long TEMPO_ESPERA_OBST    = 3000;  // esperando o obstaculo sair antes de desviar
 const unsigned long TEMPO_NOVA_TENTATIVA = 5000;  // encurralado: intervalo entre tentativas
@@ -65,6 +88,15 @@ const unsigned long INTERVALO_ULTRASSOM = 60;  // ms entre medidas (exigencia do
 const int  LEITURAS_FALHA     = 15;   // leituras seguidas sem eco = sensor com falha (~1 s)
 const int  LEITURAS_RECUPERA  = 3;    // leituras seguidas com eco para sair da falha
 
+// Geometria do chassi de 3 rodas
+// Distancia do meio do eixo das rodas traseiras ate a frente do sensor
+// ultrassonico (cm). Medir no carrinho montado.
+const int  DIST_EIXO_SENSOR   = 15;
+// Ao virar 90 graus em torno do eixo traseiro, o sensor anda DIST_EIXO_SENSOR
+// para o lado da virada. O lado so serve se, depois disso, ainda sobrar
+// mais que DIST_LIVRE na frente.
+const int  DIST_LADO_LIVRE    = DIST_LIVRE + DIST_EIXO_SENSOR;   // 50 cm
+
 // Sensor de gas (0 a 1023)
 const int  GAS_LIGA_ALARME    = 450;  // media acima disto liga o alarme
 const int  GAS_DESLIGA_ALARME = 400;  // histerese: so desliga abaixo disto
@@ -76,7 +108,8 @@ const unsigned long INTERVALO_GAS = 200; // ms entre leituras do gas
 // Interruptor
 const unsigned long TEMPO_DEBOUNCE = 50;  // ms com o mesmo valor para aceitar a mudanca
 
-// Se um motor girar ao contrario, troque false por true
+// Com frente() as duas rodas traseiras tem que empurrar o carrinho para o
+// lado da roda boba. Se uma girar ao contrario, troque false por true.
 const bool INVERTER_ESQUERDO = false;
 const bool INVERTER_DIREITO  = false;
 
@@ -85,9 +118,10 @@ const bool INVERTER_DIREITO  = false;
 // PINOS
 // ==========================================
 
-#define IN1 7          // ponte H, motor esquerdo
+// Esquerda e direita olhando o carrinho por tras, com a roda boba na frente
+#define IN1 7          // ponte H, motor da roda traseira esquerda
 #define IN2 8
-#define IN3 10         // ponte H, motor direito
+#define IN3 10         // ponte H, motor da roda traseira direita
 #define IN4 9
 
 #define TRIG_PIN 6     // HC-SR04
@@ -109,16 +143,16 @@ const bool INVERTER_DIREITO  = false;
 
 enum Estado {
   INICIANDO,            // testa LEDs e buzzer
-  DESLIGADO,            // interruptor desligado: parado, so vigia o gas
+  DESLIGADO,            // interruptor desligado: motores parados; o sistema de gas continua
   ANDANDO,              // segue para a frente; o servo varre o caminho
-  PAUSA,                // parado um instante entre movimentos
-  GIRANDO_180,          // meia-volta no fim do trecho
+  PAUSA,                // parado um instante entre movimentos; a roda boba se alinha
+  GIRANDO_180,          // meia-volta no fim do trecho, em torno do eixo traseiro
   ESPERANDO_OBSTACULO,  // parado, esperando o obstaculo sair
   RECUANDO,             // da re antes de olhar os lados
   OLHANDO_ESQUERDA,     // servo vira o sensor para a esquerda e mede
   OLHANDO_DIREITA,      // servo vira o sensor para a direita e mede
-  VIRANDO,              // vira o carrinho para o lado mais livre
-  ENCURRALADO,          // frente e lados bloqueados: LED azul, tenta de novo depois
+  VIRANDO,              // vira 90 graus para o lado mais livre, em torno do eixo traseiro
+  ENCURRALADO,          // frente bloqueada e nenhum lado com folga: LED azul, tenta de novo depois
   FALHA_SENSOR          // ultrassonico sem resposta: LED vermelho, parado
 };
 
@@ -200,11 +234,13 @@ void setup() {
   Serial.begin(9600);
   Serial.println("DOMUS iniciando...");
 
-  // Le o interruptor uma vez para comecar no estado certo
+  // Le o interruptor uma vez. O teste dos avisos roda sempre ao ligar a
+  // energia, porque LEDs e buzzer servem ao gas mesmo com a ronda desligada;
+  // no fim do teste o carrinho vai para ANDANDO ou DESLIGADO.
   leituraAnterior = digitalRead(INTERRUPTOR);
   ligado = (leituraAnterior == LOW);
 
-  mudarEstado(ligado ? INICIANDO : DESLIGADO);
+  mudarEstado(INICIANDO);
 }
 
 void loop() {
@@ -273,8 +309,10 @@ unsigned long tempoNoEstado() {
 
 void maquinaDeEstados() {
 
-  // O interruptor manda em tudo: desligado, o carrinho para
-  if (!ligado && estado != DESLIGADO) {
+  // O interruptor manda nos motores: desligado, o carrinho para.
+  // O INICIANDO ja tem os motores parados e termina o teste antes.
+  // O gas nao passa por aqui: lerGas() e o buzzer rodam sempre.
+  if (!ligado && estado != DESLIGADO && estado != INICIANDO) {
     mudarEstado(DESLIGADO);
     return;
   }
@@ -290,8 +328,12 @@ void maquinaDeEstados() {
 
     case INICIANDO:
       if (tempoNoEstado() >= TEMPO_INICIANDO) {
-        tempoAndado = 0;
-        mudarEstado(ANDANDO);
+        if (ligado) {
+          tempoAndado = 0;
+          mudarEstado(ANDANDO);
+        } else {
+          mudarEstado(DESLIGADO);             // so o gas fica vigiando
+        }
       }
       break;
 
@@ -363,11 +405,16 @@ void maquinaDeEstados() {
         Serial.print(distDireita);
         Serial.println(" cm");
 
-        // Vira para o lado mais livre; se os dois estiverem bloqueados, encurralado
-        if (distEsquerda > DIST_LIVRE || distDireita > DIST_LIVRE) {
+        // Vira para o lado mais livre. Como o giro e em torno do eixo traseiro,
+        // o lado precisa da folga extra do sensor (DIST_LADO_LIVRE); se nenhum
+        // tiver, encurralado.
+        if (distEsquerda > DIST_LADO_LIVRE || distDireita > DIST_LADO_LIVRE) {
           virarParaEsquerda = (distEsquerda >= distDireita);
           mudarEstado(VIRANDO);
         } else {
+          Serial.print("   nenhum lado acima de ");
+          Serial.print(DIST_LADO_LIVRE);
+          Serial.println(" cm");
           mudarEstado(ENCURRALADO);
         }
       }
@@ -376,7 +423,8 @@ void maquinaDeEstados() {
     case VIRANDO:
       if (tempoNoEstado() >= TEMPO_GIRO_90) {
         tempoAndado = 0;                      // nova direcao, novo trecho
-        mudarEstado(ANDANDO);
+        depoisDaPausa = ANDANDO;              // para antes de seguir: uma roda
+        mudarEstado(PAUSA);                   // inverte e a roda boba se alinha
       }
       break;
 
@@ -401,6 +449,7 @@ void maquinaDeEstados() {
 
 // ==========================================
 // INTERRUPTOR LIGA/DESLIGA
+// Desliga so os motores: sensor de gas, buzzer e LEDs do gas continuam.
 // Debounce: so aceita a mudanca depois de 50 ms com o mesmo valor.
 // Com pull-up, um fio solto le HIGH = desligado (o carrinho fica parado).
 // ==========================================
@@ -418,7 +467,8 @@ void lerInterruptor() {
     bool novo = (leitura == LOW);
     if (novo != ligado) {
       ligado = novo;
-      Serial.println(ligado ? "   interruptor LIGADO" : "   interruptor DESLIGADO");
+      Serial.println(ligado ? "   interruptor LIGADO"
+                            : "   interruptor DESLIGADO: motores parados, gas vigiando");
     }
   }
 }
@@ -599,13 +649,14 @@ void atualizarBuzzer() {
   static bool somLigado = false;
   bool querSom = false;
 
-  if (estado == INICIANDO) {
+  if (alarmeGas) {
+    // Bip intermitente: 250 ms ligado, 250 ms desligado. Vale em qualquer
+    // estado, com o interruptor desligado e ate durante o teste inicial.
+    querSom = (millis() / 250) % 2 == 0;
+  } else if (estado == INICIANDO) {
     // Bip curto no teste inicial
     unsigned long t = tempoNoEstado();
     querSom = (t >= 1200 && t < 1350);
-  } else if (alarmeGas) {
-    // Bip intermitente: 250 ms ligado, 250 ms desligado (mesmo desligado)
-    querSom = (millis() / 250) % 2 == 0;
   }
 
   if (querSom && !somLigado) {
@@ -620,6 +671,7 @@ void atualizarBuzzer() {
 void atualizarLeds() {
 
   bool verde = false, vermelho = false, azul = false;
+  bool piscar = (millis() / 500) % 2 == 0;            // 0,5 s aceso, 0,5 s apagado
 
   if (estado == INICIANDO) {
     // Acende um LED por vez para mostrar que todos funcionam
@@ -627,9 +679,13 @@ void atualizarLeds() {
     verde    = t < 400;
     vermelho = t >= 400 && t < 800;
     azul     = t >= 800 && t < 1200;
-  } else if (estado != DESLIGADO) {          // desligado: LEDs apagados
-    bool piscar = (millis() / 500) % 2 == 0;
-
+  } else if (estado == DESLIGADO) {
+    // Motores desligados, sistema de gas ligado: so os LEDs do gas.
+    // Verde piscando devagar = vigiando o gas; vermelho piscando = falha no gas.
+    bool piscarDevagar = (millis() / 1000) % 2 == 0;  // 1 s aceso, 1 s apagado
+    vermelho = gasFalhou && piscar;
+    verde    = !gasFalhou && piscarDevagar;
+  } else {
     vermelho = sensorFalhou || (gasFalhou && piscar);
     azul     = (estado == ENCURRALADO);
     verde    = !sensorFalhou && !gasFalhou && !azul;
@@ -642,8 +698,11 @@ void atualizarLeds() {
 
 
 // ==========================================
-// MOTORES
+// MOTORES DAS RODAS TRASEIRAS
 // sentido: 1 = frente, -1 = tras, 0 = parado
+// A roda boba da frente nao tem motor: so acompanha o movimento.
+// Girar: uma roda para a frente e a outra para tras; o carrinho gira em
+// torno do meio do eixo traseiro e a frente faz um arco.
 // ==========================================
 
 void motorEsquerdo(int sentido) {
